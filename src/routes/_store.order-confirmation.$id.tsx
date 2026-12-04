@@ -6,6 +6,11 @@ import { Button } from "@/components/ui/button";
 import { api } from "../../convex/_generated/api";
 import { ORDER_STATUS_LABEL, PAYMENT_LABEL, PAYMENT_STATUS_LABEL } from "@/lib/app-store";
 import { formatDate, formatM, formatTime } from "@/lib/format";
+import {
+  parseMoPayReturnHint,
+  shouldShowMoPayReturnHint,
+  type MoPayReturnHint,
+} from "@/lib/mopay-return-hint";
 
 type MoPayPaymentState = {
   status: string;
@@ -99,6 +104,7 @@ function OrderConfirmation() {
   const [isVerifying, setIsVerifying] = useState(false);
   const [isStarting, setIsStarting] = useState(false);
   const [paymentMessage, setPaymentMessage] = useState("");
+  const [moPayReturnHint, setMoPayReturnHint] = useState<MoPayReturnHint | null>(null);
   const verifiedCheckoutId = useRef<string | null>(null);
 
   const verifyPayment = useCallback(async () => {
@@ -126,6 +132,10 @@ function OrderConfirmation() {
   }, [id, verifyCheckoutPayment]);
 
   useEffect(() => {
+    setMoPayReturnHint(parseMoPayReturnHint(window.location.search));
+  }, [id]);
+
+  useEffect(() => {
     if (!isMoPayCheckout || verifiedCheckoutId.current === id) return;
     verifiedCheckoutId.current = id;
     void verifyPayment();
@@ -136,6 +146,11 @@ function OrderConfirmation() {
   const moPayStatus = currentMoPayPayment?.status ?? "unknown";
   const noMoPayAttempt = moPayPayment === null && verificationComplete && verifiedPayment === null;
   const terminalMoPayStatus = ["failed", "cancelled", "expired"].includes(moPayStatus);
+  const showMoPayReturnHint = shouldShowMoPayReturnHint(
+    moPayReturnHint,
+    moPayStatus,
+    verificationComplete,
+  );
   const canResumeMoPay = moPayStatus === "ready";
 
   async function startOrResumeMoPayPayment() {
@@ -226,6 +241,16 @@ function OrderConfirmation() {
               {moPayStatusLabel(moPayStatus)}
             </span>
           </div>
+          {showMoPayReturnHint && (
+            <p
+              role="status"
+              className="mt-3 rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950"
+            >
+              {moPayReturnHint === "failed"
+                ? "MoPay reported that this attempt did not complete. The order is not marked paid; check the verified status before trying again."
+                : "MoPay reported that this attempt was cancelled. The order is not marked paid; check its verified status before trying again."}
+            </p>
+          )}
           <p className="mt-3 text-sm text-muted-foreground">
             {moPayStatus === "paid"
               ? "MoPay confirmed this payment. Your order is marked paid."
