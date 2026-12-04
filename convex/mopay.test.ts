@@ -335,6 +335,43 @@ test.each(["mpesa", "ecocash", "card"] as const)(
   },
 );
 
+test.each(["mpesa", "ecocash", "card"] as const)(
+  "verified %s payment failure leaves every linked order unpaid",
+  async (paymentMethod) => {
+    configureMoPay();
+    const t = convexTest(schema, modules);
+    const fixture = await seedCheckout(t);
+    const customer = t.withIdentity(
+      identity(fixture.customerUserId, "customer@mopay.example.test"),
+    );
+    let reference = "";
+    let verifyResponse = jsonResponse({});
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input) === "https://mopay.co.ls/api/external/payment") {
+        reference = (JSON.parse(String(init?.body)) as { reference: string }).reference;
+        return createdSessionResponse();
+      }
+      return verifyResponse;
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await customer.action(startCheckoutPaymentRef, { checkoutId: fixture.checkoutId });
+    verifyResponse = providerSession(
+      "FAILED",
+      { selectedPaymentMethod: paymentMethod, transactionStatus: "failed" },
+      reference,
+    );
+    await expect(
+      customer.action(verifyCheckoutPaymentRef, { checkoutId: fixture.checkoutId }),
+    ).resolves.toEqual({ status: "failed", selectedRail: paymentMethod });
+
+    const orders = await t.run(async (ctx) =>
+      Promise.all([ctx.db.get(fixture.orderAId), ctx.db.get(fixture.orderBId)]),
+    );
+    expect(orders.map((order) => order?.payment.status)).toEqual(["pending", "pending"]);
+  },
+);
+
 test("webhook test events do not mutate state; SANDBOX success is reconciled and replayed idempotently", async () => {
   configureMoPay();
   const t = convexTest(schema, modules);
