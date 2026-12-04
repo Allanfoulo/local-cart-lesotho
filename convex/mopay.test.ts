@@ -283,44 +283,57 @@ test("verify returns null when the authenticated customer has no payment attempt
   ).resolves.toBeNull();
 });
 
-test("verified checkout success pays every linked order once and delayed pending reads cannot downgrade it", async () => {
-  configureMoPay();
-  const t = convexTest(schema, modules);
-  const fixture = await seedCheckout(t);
-  const customer = t.withIdentity(identity(fixture.customerUserId, "customer@mopay.example.test"));
-  let reference = "";
-  let verifyResponse = jsonResponse({});
-  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-    if (String(input) === "https://mopay.co.ls/api/external/payment") {
-      reference = (JSON.parse(String(init?.body)) as { reference: string }).reference;
-      verifyResponse = providerSession("COMPLETED", {}, reference);
-      return createdSessionResponse();
-    }
-    return verifyResponse;
-  });
-  vi.stubGlobal("fetch", fetchMock);
+test.each(["mpesa", "ecocash", "card"] as const)(
+  "verified %s checkout success pays every linked order once and delayed pending reads cannot downgrade it",
+  async (paymentMethod) => {
+    configureMoPay();
+    const t = convexTest(schema, modules);
+    const fixture = await seedCheckout(t);
+    const customer = t.withIdentity(
+      identity(fixture.customerUserId, "customer@mopay.example.test"),
+    );
+    let reference = "";
+    let verifyResponse = jsonResponse({});
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input) === "https://mopay.co.ls/api/external/payment") {
+        reference = (JSON.parse(String(init?.body)) as { reference: string }).reference;
+        verifyResponse = providerSession(
+          "COMPLETED",
+          { selectedPaymentMethod: paymentMethod },
+          reference,
+        );
+        return createdSessionResponse();
+      }
+      return verifyResponse;
+    });
+    vi.stubGlobal("fetch", fetchMock);
 
-  await customer.action(startCheckoutPaymentRef, { checkoutId: fixture.checkoutId });
-  await expect(
-    customer.action(verifyCheckoutPaymentRef, { checkoutId: fixture.checkoutId }),
-  ).resolves.toEqual({ status: "paid", selectedRail: "mpesa" });
-  verifyResponse = providerSession("PROCESSING", {}, reference);
-  await expect(
-    customer.action(verifyCheckoutPaymentRef, { checkoutId: fixture.checkoutId }),
-  ).resolves.toEqual({ status: "paid", selectedRail: "mpesa" });
+    await customer.action(startCheckoutPaymentRef, { checkoutId: fixture.checkoutId });
+    await expect(
+      customer.action(verifyCheckoutPaymentRef, { checkoutId: fixture.checkoutId }),
+    ).resolves.toEqual({ status: "paid", selectedRail: paymentMethod });
+    verifyResponse = providerSession(
+      "PROCESSING",
+      { selectedPaymentMethod: paymentMethod },
+      reference,
+    );
+    await expect(
+      customer.action(verifyCheckoutPaymentRef, { checkoutId: fixture.checkoutId }),
+    ).resolves.toEqual({ status: "paid", selectedRail: paymentMethod });
 
-  const orders = await t.run(async (ctx) =>
-    Promise.all([ctx.db.get(fixture.orderAId), ctx.db.get(fixture.orderBId)]),
-  );
-  expect(orders.map((order) => order?.payment)).toEqual([
-    { method: "mopay", status: "paid", selectedRail: "mpesa" },
-    { method: "mopay", status: "paid", selectedRail: "mpesa" },
-  ]);
-  const paymentEvents = await t.run(async (ctx) => await ctx.db.query("domainEvents").collect());
-  expect(paymentEvents.filter((event) => event.eventType === "PaymentStatusChanged")).toHaveLength(
-    2,
-  );
-});
+    const orders = await t.run(async (ctx) =>
+      Promise.all([ctx.db.get(fixture.orderAId), ctx.db.get(fixture.orderBId)]),
+    );
+    expect(orders.map((order) => order?.payment)).toEqual([
+      { method: "mopay", status: "paid", selectedRail: paymentMethod },
+      { method: "mopay", status: "paid", selectedRail: paymentMethod },
+    ]);
+    const paymentEvents = await t.run(async (ctx) => await ctx.db.query("domainEvents").collect());
+    expect(
+      paymentEvents.filter((event) => event.eventType === "PaymentStatusChanged"),
+    ).toHaveLength(2);
+  },
+);
 
 test("webhook test events do not mutate state; SANDBOX success is reconciled and replayed idempotently", async () => {
   configureMoPay();
